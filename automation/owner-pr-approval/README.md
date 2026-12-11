@@ -12,7 +12,11 @@ result. Active change requests prevent approval.
 
 The bot approves each head SHA of a PR at most once, including approvals later
 marked `DISMISSED`. A push to a new head can receive a fresh approval after CI
-passes there. A pending bot review or a bot request for changes blocks approval.
+passes there. One exception keeps the same head: when GitHub itself dismisses a
+bot approval with "The merge-base changed after approval." (for example a stacked
+parent PR entered `main`), the bot renews it as long as CI on that head is still green.
+Dismissals from a push or by hand still block. A pending bot review or a bot
+request for changes blocks approval.
 The bot skips PRs currently in the merge queue. For PRs that previously entered
 the queue, it only renews an earlier bot approval on a different head SHA.
 

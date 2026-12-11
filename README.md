@@ -6,7 +6,8 @@ Shared GitHub automation for Illegal Studio repositories.
 
 [`Owner PR approval`](automation/owner-pr-approval) uses Illegal Bot to approve
 eligible `nahime0` PRs on elephc after CI passes. It polls every five minutes when
-enabled and can renew an approval after CI passes on a new head commit. No
+enabled and can renew an approval after CI passes on a new head commit, or on the
+same head when GitHub dismissed it only because the merge base moved. No
 workflow needs to be installed in the target repo.
 
 ## Actions

@@ -10,9 +10,17 @@ const SNAPSHOT = `query($owner:String!,$repo:String!,$number:Int!) {
       timelineItems(first:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT]) {
         nodes { __typename }
       }
+      dismissals: timelineItems(last:100,itemTypes:[REVIEW_DISMISSED_EVENT]) {
+        nodes { ... on ReviewDismissedEvent { dismissalMessage review { databaseId } } }
+      }
     }
   }
 }`;
+
+// The message GitHub writes when it dismisses an approval because the PR's merge base moved
+// (for example a stacked parent PR entered the base branch), without any push to the PR.
+// Push dismissals carry no message, and a person dismissing by hand writes their own.
+const MERGE_BASE_DISMISSAL = 'The merge-base changed after approval.';
 
 function gh(args, payload) {
   return JSON.parse(execFileSync('gh', args, {
@@ -48,7 +56,14 @@ function eligibility(pr, reviews, target, policy = config) {
     return 'bot review pending or changes requested';
   }
   const botApprovals = botReviews.filter(review => ['APPROVED', 'DISMISSED'].includes(review.state));
-  if (botApprovals.some(review => !review.commit_id || review.commit_id === pr.headRefOid)) {
+  // An approval GitHub dismissed only because the merge base moved can be renewed on the same
+  // head: the commit and its CI are unchanged. Unreadable dismissals renew nothing.
+  const mergeBaseDismissed = new Set((pr.dismissals?.nodes || [])
+    .filter(event => event?.dismissalMessage === MERGE_BASE_DISMISSAL && event.review?.databaseId)
+    .map(event => event.review.databaseId));
+  const blocking = botApprovals.filter(review =>
+    !(review.state === 'DISMISSED' && mergeBaseDismissed.has(review.id)));
+  if (blocking.some(review => !review.commit_id || review.commit_id === pr.headRefOid)) {
     return 'bot already approved current head, including dismissed approvals';
   }
   if (pr.timelineItems.nodes.length && botApprovals.length === 0) return 'previously entered merge queue';
