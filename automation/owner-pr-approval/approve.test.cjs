@@ -8,6 +8,7 @@ const otherSha = 'b'.repeat(40);
 const queueHistory = { nodes: [{ __typename: 'AddedToMergeQueueEvent' }] };
 
 const mergeBaseMessage = 'The merge-base changed after approval.';
+const baseChangeMessage = 'The base branch was changed.';
 
 function botReview(state, commit_id = sha, id = 1) {
   return { user: { login: policy.bot }, state, commit_id, id };
@@ -106,6 +107,40 @@ test('a merge-base dismissal on the current head allows one renewal', () => {
   reviews.push(botReview('APPROVED', sha, 8));
   assert.equal(approveOne({ ...input, apply: true }), 'skipped');
   assert.equal(input.writes.length, 1);
+});
+
+test('a base change dismissal renews once the base is main again', () => {
+  const reviews = [botReview('DISMISSED', sha, 7)];
+  const input = fixture({
+    snapshots: [pullRequest({ dismissals: dismissed(7, baseChangeMessage) })], reviews,
+  });
+  assert.equal(approveOne({ ...input, apply: true }), 'approved');
+  assert.equal(input.writes[0].commit_id, sha);
+
+  const elsewhere = fixture({
+    snapshots: [pullRequest({ baseRefName: 'release',
+      dismissals: dismissed(7, baseChangeMessage) })], reviews,
+  });
+  assert.equal(approveOne({ ...elsewhere, apply: true }), 'skipped');
+  assert.equal(elsewhere.writes.length, 0);
+});
+
+test('every dismissal on the current head must be renewable', () => {
+  const reviews = [botReview('DISMISSED', sha, 7), botReview('DISMISSED', sha, 8),
+    botReview('DISMISSED', sha, 9)];
+  const events = [{ dismissalMessage: mergeBaseMessage, review: { databaseId: 7 } },
+    { dismissalMessage: mergeBaseMessage, review: { databaseId: 8 } },
+    { dismissalMessage: baseChangeMessage, review: { databaseId: 9 } }];
+  const renewal = fixture({ snapshots: [pullRequest({ dismissals: { nodes: events } })], reviews });
+  assert.equal(approveOne({ ...renewal, apply: true }), 'approved');
+
+  const manual = fixture({
+    snapshots: [pullRequest({ dismissals: { nodes: [...events.slice(0, 2),
+      { dismissalMessage: 'Not ready', review: { databaseId: 9 } }] } })],
+    reviews,
+  });
+  assert.equal(approveOne({ ...manual, apply: true }), 'skipped');
+  assert.equal(manual.writes.length, 0);
 });
 
 test('the renewal still needs green CI on the current head', () => {
