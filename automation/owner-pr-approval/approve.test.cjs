@@ -7,15 +7,22 @@ const sha = 'a'.repeat(40);
 const otherSha = 'b'.repeat(40);
 const queueHistory = { nodes: [{ __typename: 'AddedToMergeQueueEvent' }] };
 
-function botReview(state, commit_id = sha) {
-  return { user: { login: policy.bot }, state, commit_id };
+const mergeBaseMessage = 'The merge-base changed after approval.';
+
+function botReview(state, commit_id = sha, id = 1) {
+  return { user: { login: policy.bot }, state, commit_id, id };
+}
+
+function dismissed(databaseId, dismissalMessage = mergeBaseMessage) {
+  return { nodes: [{ dismissalMessage, review: { databaseId } }] };
 }
 
 function pullRequest(overrides = {}) {
   return {
     author: { login: 'nahime0' }, state: 'OPEN', isDraft: false,
     baseRefName: 'main', headRefOid: sha, isInMergeQueue: false,
-    reviewDecision: 'REVIEW_REQUIRED', timelineItems: { nodes: [] }, ...overrides,
+    reviewDecision: 'REVIEW_REQUIRED', timelineItems: { nodes: [] },
+    dismissals: { nodes: [] }, ...overrides,
   };
 }
 
@@ -83,6 +90,41 @@ test('historical queue membership allows renewal of an earlier bot approval', ()
 test('a bot approval or dismissal on the current head prevents duplicate approval', () => {
   for (const state of ['APPROVED', 'DISMISSED']) {
     const input = fixture({ reviews: [botReview(state)] });
+    assert.equal(approveOne({ ...input, apply: true }), 'skipped');
+    assert.equal(input.writes.length, 0);
+  }
+});
+
+test('a merge-base dismissal on the current head allows one renewal', () => {
+  const snapshots = [pullRequest({ dismissals: dismissed(7), timelineItems: queueHistory })];
+  const reviews = [botReview('DISMISSED', sha, 7)];
+  const input = fixture({ snapshots, reviews });
+  assert.equal(approveOne({ ...input, apply: true }), 'approved');
+  assert.equal(input.writes.length, 1);
+  assert.equal(input.writes[0].commit_id, sha);
+
+  reviews.push(botReview('APPROVED', sha, 8));
+  assert.equal(approveOne({ ...input, apply: true }), 'skipped');
+  assert.equal(input.writes.length, 1);
+});
+
+test('the renewal still needs green CI on the current head', () => {
+  const input = fixture({
+    snapshots: [pullRequest({ dismissals: dismissed(7) })],
+    reviews: [botReview('DISMISSED', sha, 7)],
+    runs: [workflow({ conclusion: 'failure' })],
+  });
+  assert.equal(approveOne({ ...input, apply: true }), 'skipped');
+  assert.equal(input.writes.length, 0);
+});
+
+test('other dismissals on the current head still block renewal', () => {
+  for (const dismissals of [dismissed(7, null), dismissed(7, 'Not ready'),
+    dismissed(9), { nodes: [{}] }, { nodes: [] }, null]) {
+    const input = fixture({
+      snapshots: [pullRequest({ dismissals })],
+      reviews: [botReview('DISMISSED', sha, 7)],
+    });
     assert.equal(approveOne({ ...input, apply: true }), 'skipped');
     assert.equal(input.writes.length, 0);
   }
