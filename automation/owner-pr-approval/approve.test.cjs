@@ -34,8 +34,18 @@ function workflow(overrides = {}) {
   };
 }
 
-function fixture({ snapshots = [pullRequest()], reviews = [], runs = [workflow()] } = {}) {
+function listed(number, overrides = {}) {
+  return { number, user: { login: 'nahime0' }, draft: false, base: { ref: 'main' },
+    stack: null, ...overrides };
+}
+
+const openPulls = [listed(2401), listed(2402, { user: { login: 'someone-else' } })];
+
+function fixture({ snapshots = [pullRequest()], reviews = [], runs = [workflow()],
+  pulls = openPulls } = {}) {
   const writes = [];
+  const approved = [];
+  const listings = [];
   let index = 0;
   function api(args, payload) {
     if (args.includes('graphql')) {
@@ -44,6 +54,7 @@ function fixture({ snapshots = [pullRequest()], reviews = [], runs = [workflow()
     }
     if (args.includes('POST')) {
       writes.push(payload);
+      approved.push(Number(args.find(arg => arg.endsWith('/reviews')).split('/').at(-2)));
       return { state: 'APPROVED', commit_id: payload.commit_id,
         user: { login: policy.bot }, id: 123 };
     }
@@ -51,13 +62,14 @@ function fixture({ snapshots = [pullRequest()], reviews = [], runs = [workflow()
     if (args.some(arg => arg.endsWith('/actions/workflows/ci.yml/runs'))) {
       return { workflow_runs: typeof runs === 'function' ? runs() : runs };
     }
-    if (args.some(arg => arg.includes('/pulls?'))) {
-      return [[{ number: 2401, user: { login: 'nahime0' }, draft: false },
-        { number: 2402, user: { login: 'someone-else' }, draft: false }]];
+    const listing = args.find(arg => arg.includes('/pulls?'));
+    if (listing) {
+      listings.push(listing);
+      return [pulls];
     }
     throw new Error(`Unexpected call ${JSON.stringify(args)}`);
   }
-  return { api, writes, log() {}, target, number: 2401, policy };
+  return { api, writes, approved, listings, log() {}, target, number: 2401, policy };
 }
 
 test('only an open owner PR targeting main is eligible', () => {
@@ -66,6 +78,22 @@ test('only an open owner PR targeting main is eligible', () => {
     { isDraft: true }, { baseRefName: 'release' }, { reviewDecision: 'CHANGES_REQUESTED' }]) {
     assert.ok(eligibility(pullRequest(change), [], target));
   }
+});
+
+test('a PR in a stack whose base is main is eligible on green CI', () => {
+  const stacked = { baseRefName: 'feat/parent', stack: { baseRefName: 'main' } };
+  assert.equal(eligibility(pullRequest(stacked), [], target), null);
+  for (const stack of [{ baseRefName: 'release' }, null]) {
+    assert.equal(eligibility(pullRequest({ ...stacked, stack }), [], target), 'different base');
+  }
+
+  const input = fixture({ snapshots: [pullRequest(stacked)] });
+  assert.equal(approveOne({ ...input, apply: true }), 'approved');
+  assert.equal(input.writes[0].commit_id, sha);
+  const failing = fixture({ snapshots: [pullRequest(stacked)],
+    runs: [workflow({ conclusion: 'failure' })] });
+  assert.equal(approveOne({ ...failing, apply: true }), 'skipped');
+  assert.equal(failing.writes.length, 0);
 });
 
 test('current queue membership blocks renewal even on a new head', () => {
@@ -123,6 +151,13 @@ test('a base change dismissal renews once the base is main again', () => {
   });
   assert.equal(approveOne({ ...elsewhere, apply: true }), 'skipped');
   assert.equal(elsewhere.writes.length, 0);
+
+  const stacked = fixture({
+    snapshots: [pullRequest({ baseRefName: 'feat/parent', stack: { baseRefName: 'main' },
+      dismissals: dismissed(7, baseChangeMessage) })], reviews,
+  });
+  assert.equal(approveOne({ ...stacked, apply: true }), 'approved');
+  assert.equal(stacked.writes[0].commit_id, sha);
 });
 
 test('every dismissal on the current head must be renewable', () => {
@@ -276,8 +311,22 @@ test('an unreadable queue history fails before approval', () => {
 
 test('scan filters other authors before inspecting or approving', () => {
   const input = fixture();
-  run({ ...input, apply: true });
-  assert.equal(input.writes.length, 1);
+  run({ ...input, number: '', apply: true });
+  assert.deepEqual(input.approved, [2401]);
+});
+
+test('scan includes owner PRs stacked on main and no other base', () => {
+  const input = fixture({ pulls: [
+    listed(2401),
+    listed(2403, { base: { ref: 'feat/parent' }, stack: { base: { ref: 'main' } } }),
+    listed(2404, { base: { ref: 'release' } }),
+    listed(2405, { base: { ref: 'feat/other' }, stack: { base: { ref: 'release' } } }),
+    listed(2406, { base: { ref: 'feat/parent' }, stack: { base: { ref: 'main' } }, draft: true }),
+  ] });
+  run({ ...input, number: '', apply: true });
+  assert.deepEqual(input.approved, [2401, 2403]);
+  // GitHub would drop a stacked PR from a listing filtered on its own base.
+  assert.ok(input.listings.length && input.listings.every(listing => !listing.includes('base=')));
 });
 
 test('manual selection rejects shell syntax and invalid PR numbers', () => {

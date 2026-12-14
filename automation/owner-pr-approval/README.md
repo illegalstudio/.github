@@ -4,6 +4,12 @@ The central `Owner PR approval` workflow scans only `nahime0` pull requests on
 `illegalstudio/elephc`, targeting `main`. It uses the existing Illegal Bot App
 (`illegal-studio[bot]`) and never checks out or executes candidate PR code.
 
+A PR inside a native GitHub stack whose base is `main` counts as targeting
+`main`, although its own base is the branch of the PR below it: GitHub runs
+`main`'s `pull_request` workflows for every PR of such a stack and enforces
+`main`'s rules on each of them. Each PR of the stack still needs its own green
+CI on its head and gets its own approval.
+
 It approves an open, non-draft PR only when the latest `pull_request` run of
 `ci.yml` completed successfully on the current head SHA. That workflow includes
 elephc's three required CI aggregate checks. Missing, running, failed, cancelled
@@ -15,7 +21,8 @@ marked `DISMISSED`. A push to a new head can receive a fresh approval after CI
 passes there. One exception keeps the same head: when GitHub itself dismisses a
 bot approval with "The merge-base changed after approval." (for example a stacked
 parent PR entered `main`) or "The base branch was changed.", the bot renews it as
-long as the PR targets `main` again and CI on that head is still green.
+long as the PR targets `main` again, directly or through its stack, and CI on
+that head is still green.
 Dismissals from a push or by hand still block. A pending bot review or a bot
 request for changes blocks approval.
 The bot skips PRs currently in the merge queue. For PRs that previously entered
