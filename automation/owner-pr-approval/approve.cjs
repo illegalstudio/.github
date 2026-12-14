@@ -6,6 +6,7 @@ const SNAPSHOT = `query($owner:String!,$repo:String!,$number:Int!) {
   repository(owner:$owner,name:$repo) {
     pullRequest(number:$number) {
       state isDraft headRefOid baseRefName reviewDecision isInMergeQueue
+      stack { baseRefName }
       author { login }
       timelineItems(first:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT]) {
         nodes { __typename }
@@ -19,7 +20,8 @@ const SNAPSHOT = `query($owner:String!,$repo:String!,$number:Int!) {
 
 // The messages GitHub writes when it dismisses an approval without any push to the PR: the
 // merge base moved (for example a stacked parent PR entered the base branch), or the base
-// branch was changed (renewal still needs the configured base and green CI on the head).
+// branch was changed (renewal still needs the configured base, directly or as the base of
+// the PR's stack, and green CI on the head).
 // Push dismissals carry no message, and a person dismissing by hand writes their own.
 const RENEWABLE_DISMISSALS = new Set([
   'The merge-base changed after approval.',
@@ -49,10 +51,17 @@ function snapshot(api, repository, number) {
   return pr;
 }
 
+// A PR inside a native GitHub stack targets the branch of the PR below it, yet GitHub runs the
+// stack base's pull_request workflows for it and enforces the stack base's rules on it, so a
+// stack whose base is the configured base qualifies the PR as if it targeted that base.
+function targetsBase(base, stackBase, target) {
+  return base === target.base || stackBase === target.base;
+}
+
 function eligibility(pr, reviews, target, policy = config) {
   if (pr.author?.login !== policy.author) return 'different author';
   if (pr.state !== 'OPEN' || pr.isDraft) return 'closed or draft';
-  if (pr.baseRefName !== target.base) return 'different base';
+  if (!targetsBase(pr.baseRefName, pr.stack?.baseRefName, target)) return 'different base';
   if (pr.isInMergeQueue) return 'already in merge queue';
   if (pr.reviewDecision === 'CHANGES_REQUESTED') return 'changes requested';
   const botReviews = reviews.filter(review => review.user?.login === policy.bot);
@@ -132,9 +141,12 @@ function run({ api = gh, policy = config, apply = false, number = '', log = cons
   if (number && !/^[1-9][0-9]*$/.test(number)) throw new Error('PR number must be a positive integer');
   let failed = false;
   for (const target of policy.repositories) {
+    // No base filter in the listing: a stacked PR's own base is the branch below it.
     const numbers = number ? [Number(number)] : pages(api,
-      `repos/${target.name}/pulls?state=open&base=${encodeURIComponent(target.base)}&per_page=100`)
-      .filter(pr => pr.user?.login === policy.author && !pr.draft).map(pr => pr.number);
+      `repos/${target.name}/pulls?state=open&per_page=100`)
+      .filter(pr => pr.user?.login === policy.author && !pr.draft &&
+        targetsBase(pr.base?.ref, pr.stack?.base?.ref, target))
+      .map(pr => pr.number);
     for (const pr of numbers) {
       try {
         approveOne({ api, target, number: pr, policy, apply, log });
