@@ -43,7 +43,7 @@ jobs:
 
       - name: Mint a token limited to the target repository
         id: token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e
         with:
           app-id: ${{ secrets.ILLEGAL_BOT_APP_ID }}
           private-key: ${{ secrets.ILLEGAL_BOT_PRIVATE_KEY }}
